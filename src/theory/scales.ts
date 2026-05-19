@@ -33,14 +33,28 @@ export interface Position {
   isRoot: boolean
 }
 
-// 스케일 박스(포지션) — 저음현 기준 각 스케일 음에 앵커된 4~5프렛 윈도우
+// 스케일 박스(포지션)
 export interface ScaleBlock {
-  id: number
-  label: string           // 'Box 1', 'Box 2', ...
+  id: string              // 'auto-0', 'auto-1', ... 또는 'user-<timestamp>'
+  label: string           // 'Box 1' 등 — 사용자가 수정 가능
   startFret: number       // 윈도우 시작 (1 이상)
   endFret: number         // 윈도우 끝 (포함)
-  anchorDegree: string    // 앵커가 되는 음도 ('1', 'b3' 등)
-  anchorFret: number      // 저음현(stringIdx=0)에서 앵커 프렛
+  /** 박스 범위 안의 음 중 사용자가 제외한 것 — 'stringIdx-fret' 키 */
+  excludedNotes: string[]
+  /** 'auto' = 자동 생성, 'user' = 사용자 추가/편집 */
+  origin: 'auto' | 'user'
+  anchorDegree?: string   // auto 박스용 메타 — 앵커 음도 ('1', 'b3' 등)
+  anchorFret?: number     // auto 박스용 메타 — 저음현 앵커 프렛
+}
+
+// 사용자 박스 ID 생성
+export function makeUserBlockId(): string {
+  return `user-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4).toString(36)}`
+}
+
+// (stringIdx, fret) → excludedNotes 키
+export function noteKey(stringIdx: number, fret: number): string {
+  return `${stringIdx}-${fret}`
 }
 
 // 스케일 박스 자동 산출
@@ -87,10 +101,12 @@ export function computeScaleBlocks(
     const start = Math.max(1, a.fret)
     const end = Math.min(numFrets, start + width - 1)
     return {
-      id: idx,
+      id: `auto-${idx}`,
       label: `Box ${idx + 1}`,
       startFret: start,
       endFret: end,
+      excludedNotes: [],
+      origin: 'auto',
       anchorDegree: a.degree,
       anchorFret: a.fret,
     }

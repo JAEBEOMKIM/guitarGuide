@@ -8,8 +8,10 @@ interface FretboardProps {
   labelMode: 'degree' | 'note' | 'both'
   highlightRoot: boolean
   showOpenNotes: boolean
-  /** 박스 필터 — 범위 밖 음은 흐리게 표시 (제거하지 않음) */
-  dimRange?: { startFret: number; endFret: number } | null
+  /** 박스 필터 — 범위 밖 음은 흐리게, excludedNotes 도 흐리게 (제거하지 않음) */
+  dimRange?: { startFret: number; endFret: number; excludedNotes?: string[] } | null
+  /** 편집 모드 — 음 클릭 콜백 (있으면 음에 클릭 가능 hover state 적용) */
+  onToggleNote?: (stringIdx: number, fret: number) => void
   fretboardColor?: string
   noteColor?: string
   rootColor?: string
@@ -43,6 +45,7 @@ export function Fretboard({
   highlightRoot,
   showOpenNotes,
   dimRange = null,
+  onToggleNote,
   fretboardColor = 'var(--fretboard, #2c1e1a)',
   noteColor = 'var(--note, #0058be)',
   rootColor = 'var(--root, #ba1a1a)',
@@ -262,6 +265,7 @@ export function Fretboard({
   // 음 위치
   const noteElements = useMemo(() => {
     const els: React.ReactNode[] = []
+    const excludedSet = new Set(dimRange?.excludedNotes ?? [])
     for (const pos of positions) {
       if (pos.fret === 0 && !showOpenNotes) continue
       const x = fretToX(pos.fret)
@@ -272,13 +276,27 @@ export function Fretboard({
       const stroke = pos.fret === 0 ? fill : 'none'
       const fillUsed = pos.fret === 0 ? 'var(--surface-container-lowest, #ffffff)' : fill
 
-      const inRange = !dimRange ||
+      const inFretRange = !dimRange ||
         (pos.fret >= dimRange.startFret && pos.fret <= dimRange.endFret) ||
         (pos.fret === 0 && showOpenNotes)
-      const opacity = inRange ? 1 : 0.2
+      const excluded = inFretRange && excludedSet.has(`${pos.stringIdx}-${pos.fret}`)
+      const opacity = !inFretRange ? 0.2 : excluded ? 0.25 : 1
+
+      const handleClick = onToggleNote
+        ? (e: React.MouseEvent) => { e.stopPropagation(); onToggleNote(pos.stringIdx, pos.fret) }
+        : undefined
 
       els.push(
-        <g key={`n-${pos.stringIdx}-${pos.fret}`} opacity={opacity}>
+        <g
+          key={`n-${pos.stringIdx}-${pos.fret}`}
+          opacity={opacity}
+          onClick={handleClick}
+          style={{ cursor: onToggleNote && inFretRange ? 'pointer' : 'default' }}
+        >
+          {/* invisible hit area for easier tapping on mobile */}
+          {onToggleNote && (
+            <circle cx={x} cy={y} r={r + 8} fill="transparent" pointerEvents="all" />
+          )}
           <circle cx={x} cy={y} r={r}
                   fill={fillUsed}
                   stroke={stroke}
@@ -289,13 +307,15 @@ export function Fretboard({
               <text x={x} y={y - 1} fontSize={10} fontWeight={800}
                     fill={pos.fret === 0 ? fill : '#ffffff'}
                     textAnchor="middle" dominantBaseline="central"
-                    fontFamily="ui-monospace, 'SF Mono', Menlo, monospace">
+                    fontFamily="ui-monospace, 'SF Mono', Menlo, monospace"
+                    pointerEvents="none">
                 {pos.degree}
               </text>
               <text x={x} y={y + 8.5} fontSize={8} fontWeight={600}
                     fill={pos.fret === 0 ? fill : 'rgba(255,255,255,0.9)'}
                     textAnchor="middle" dominantBaseline="central"
-                    fontFamily="ui-monospace, 'SF Mono', Menlo, monospace">
+                    fontFamily="ui-monospace, 'SF Mono', Menlo, monospace"
+                    pointerEvents="none">
                 {pos.noteName}
               </text>
             </>
@@ -303,16 +323,26 @@ export function Fretboard({
             <text x={x} y={y} fontSize={11} fontWeight={800}
                   fill={pos.fret === 0 ? fill : '#ffffff'}
                   textAnchor="middle" dominantBaseline="central"
-                  fontFamily="ui-monospace, 'SF Mono', Menlo, monospace">
+                  fontFamily="ui-monospace, 'SF Mono', Menlo, monospace"
+                  pointerEvents="none">
               {labelMode === 'note' ? pos.noteName : pos.degree}
             </text>
+          )}
+          {/* 제외된 음 — X 표시 */}
+          {excluded && (
+            <g pointerEvents="none">
+              <line x1={x - r * 0.7} y1={y - r * 0.7} x2={x + r * 0.7} y2={y + r * 0.7}
+                    stroke="var(--on-surface, #191c1e)" strokeWidth={2.2} strokeLinecap="round" />
+              <line x1={x - r * 0.7} y1={y + r * 0.7} x2={x + r * 0.7} y2={y - r * 0.7}
+                    stroke="var(--on-surface, #191c1e)" strokeWidth={2.2} strokeLinecap="round" />
+            </g>
           )}
         </g>,
       )
     }
     return els
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [positions, labelMode, highlightRoot, showOpenNotes, noteColor, rootColor, dimRange])
+  }, [positions, labelMode, highlightRoot, showOpenNotes, noteColor, rootColor, dimRange, onToggleNote])
 
   const boardX = PAD_LEFT
   const boardY = PAD_TOP - STRING_GAP * 0.55
@@ -409,8 +439,12 @@ export function Fretboard({
       </div>
 
       <p className="fretboard-hint">
-        <span className="material-symbols-outlined" aria-hidden="true">swap_horiz</span>
-        좌우로 스크롤 · 핀치로 확대
+        <span className="material-symbols-outlined" aria-hidden="true">
+          {onToggleNote ? 'touch_app' : 'swap_horiz'}
+        </span>
+        {onToggleNote
+          ? '음을 탭해서 박스에서 제외/포함'
+          : '좌우로 스크롤 · 핀치로 확대'}
       </p>
     </div>
   )

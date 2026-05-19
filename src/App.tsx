@@ -4,7 +4,15 @@ import { ScalePicker } from './components/ScalePicker'
 import { ChordSearch } from './components/ChordSearch'
 import { DisplayOptions } from './components/DisplayOptions'
 import { ScaleBlockSelector, type BlockMode } from './components/ScaleBlockSelector'
-import { computeScaleBlocks, scalePositions, SCALES, type Position } from './theory/scales'
+import {
+  computeScaleBlocks,
+  makeUserBlockId,
+  noteKey,
+  scalePositions,
+  SCALES,
+  type Position,
+  type ScaleBlock,
+} from './theory/scales'
 import { chordPositions, parseChord } from './theory/chords'
 import { CHROMATIC_FLAT, CHROMATIC_SHARP, noteToSemitone, semitoneToNote } from './theory/notes'
 
@@ -12,6 +20,9 @@ type Mode = 'scale' | 'chord'
 type NavKey = 'fretboard' | 'mode' | 'tuning' | 'options'
 
 const STANDARD_TUNING = ['E', 'A', 'D', 'G', 'B', 'E']
+
+// 스케일+루트별 사용자 박스 키
+const blockMapKey = (root: string, scaleId: string) => `${root}::${scaleId}`
 
 export function App() {
   const [mode, setMode] = useState<Mode>('scale')
@@ -25,10 +36,15 @@ export function App() {
   const [highlightRoot, setHighlightRoot] = useState(true)
   const [showOpenNotes, setShowOpenNotes] = useState(true)
 
+  // 박스 선택 / 편집 상태
   const [blockMode, setBlockMode] = useState<BlockMode>('all')
-  const [selectedBlockId, setSelectedBlockId] = useState<number | null>(null)
+  const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null)
+  const [editingBlockId, setEditingBlockId] = useState<string | null>(null)
   const [rangeStart, setRangeStart] = useState(1)
   const [rangeEnd, setRangeEnd] = useState(5)
+
+  // 스케일+루트별 사용자 박스 저장소 — 비어있으면 auto 박스 사용
+  const [customBlocksMap, setCustomBlocksMap] = useState<Record<string, ScaleBlock[]>>({})
 
   const [activeNav, setActiveNav] = useState<NavKey>('fretboard')
 
@@ -46,32 +62,171 @@ export function App() {
     return chordPositions(parsed.root, parsed.suffix, tuning, numFrets, preferFlats)
   }, [mode, scaleRoot, scaleId, chordInput, tuning, numFrets, preferFlats])
 
-  const blocks = useMemo(() => {
+  const autoBlocks = useMemo<ScaleBlock[]>(() => {
     if (mode !== 'scale') return []
     return computeScaleBlocks(scaleRoot, scaleId, tuning, numFrets)
   }, [mode, scaleRoot, scaleId, tuning, numFrets])
 
+  // 효과적인 박스 — 사용자 박스가 있으면 그것, 아니면 auto
+  const currentMapKey = blockMapKey(scaleRoot, scaleId)
+  const blocks = useMemo<ScaleBlock[]>(() => {
+    const custom = customBlocksMap[currentMapKey]
+    return custom ?? autoBlocks
+  }, [customBlocksMap, currentMapKey, autoBlocks])
+
+  // 박스 모드 변경 시 첫 박스 자동 선택
+  useEffect(() => {
+    if (blockMode === 'block' && (selectedBlockId === null || !blocks.find(b => b.id === selectedBlockId))) {
+      setSelectedBlockId(blocks[0]?.id ?? null)
+    }
+    if (blockMode !== 'block') setEditingBlockId(null)
+  }, [blockMode, blocks, selectedBlockId])
+
+  // 스케일/루트 바뀌면 박스 선택 / 편집 초기화 (사용자 박스맵은 유지)
   useEffect(() => {
     setSelectedBlockId(null)
-    if (blockMode === 'block' && blocks.length > 0) setSelectedBlockId(blocks[0].id)
+    setEditingBlockId(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scaleRoot, scaleId])
 
-  useEffect(() => {
-    if (blockMode === 'block' && selectedBlockId === null && blocks.length > 0) {
-      setSelectedBlockId(blocks[0].id)
+  // 박스 편집 헬퍼들 ─────────────────────────────────
+  const ensureCustom = (): ScaleBlock[] => {
+    const existing = customBlocksMap[currentMapKey]
+    if (existing) return existing
+    // auto blocks 를 deep copy 해서 custom map 으로 승격
+    return autoBlocks.map(b => ({ ...b, excludedNotes: [...b.excludedNotes] }))
+  }
+  const writeBlocks = (next: ScaleBlock[]) => {
+    setCustomBlocksMap(prev => ({ ...prev, [currentMapKey]: next }))
+  }
+  const updateBlock = (id: string, patch: Partial<ScaleBlock>) => {
+    const next = ensureCustom().map(b => b.id === id ? { ...b, ...patch } : b)
+    writeBlocks(next)
+  }
+  const addBlock = () => {
+    const base = ensureCustom()
+    const start = Math.max(1, Math.min(numFrets - 3, 1))
+    const end = Math.min(numFrets, start + 3)
+    const newBlock: ScaleBlock = {
+      id: makeUserBlockId(),
+      label: `Custom ${base.filter(b => b.origin === 'user').length + 1}`,
+      startFret: start,
+      endFret: end,
+      excludedNotes: [],
+      origin: 'user',
     }
-  }, [blockMode, blocks, selectedBlockId])
+    const next = [...base, newBlock]
+    writeBlocks(next)
+    setSelectedBlockId(newBlock.id)
+    setEditingBlockId(newBlock.id)
+  }
+  const deleteBlock = (id: string) => {
+    const next = ensureCustom().filter(b => b.id !== id)
+    writeBlocks(next)
+    if (selectedBlockId === id) setSelectedBlockId(next[0]?.id ?? null)
+    if (editingBlockId === id) setEditingBlockId(null)
+  }
+  const resetBlocksToAuto = () => {
+    setCustomBlocksMap(prev => {
+      const { [currentMapKey]: _omit, ...rest } = prev
+      return rest
+    })
+    setEditingBlockId(null)
+  }
+  const toggleNoteInEditingBlock = (stringIdx: number, fret: number) => {
+    if (!editingBlockId) return
+    const k = noteKey(stringIdx, fret)
+    updateBlock(editingBlockId, (() => {
+      const b = blocks.find(x => x.id === editingBlockId)
+      if (!b) return {}
+      const has = b.excludedNotes.includes(k)
+      return { excludedNotes: has ? b.excludedNotes.filter(x => x !== k) : [...b.excludedNotes, k] }
+    })())
+  }
 
-  const dimRange = useMemo<{ startFret: number; endFret: number } | null>(() => {
+  // JSON 익스포트 / 임포트 ───────────────────────────
+  const exportJSON = () => {
+    const data = {
+      version: 1,
+      root: scaleRoot,
+      scaleId,
+      scaleName: SCALES[scaleId]?.name,
+      tuning,
+      blocks,
+      exportedAt: new Date().toISOString(),
+    }
+    const json = JSON.stringify(data, null, 2)
+    const blob = new Blob([json], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${scaleRoot}-${scaleId}-blocks.json`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+  }
+  const importJSON = async (file: File) => {
+    try {
+      const text = await file.text()
+      const data = JSON.parse(text)
+      if (!Array.isArray(data.blocks)) {
+        alert('JSON 형식 오류: blocks 배열이 없습니다.')
+        return
+      }
+      // 박스 형식 검증
+      const valid: ScaleBlock[] = []
+      for (const b of data.blocks) {
+        if (typeof b.startFret !== 'number' || typeof b.endFret !== 'number') continue
+        valid.push({
+          id: typeof b.id === 'string' ? b.id : makeUserBlockId(),
+          label: typeof b.label === 'string' ? b.label : 'Imported',
+          startFret: b.startFret,
+          endFret: b.endFret,
+          excludedNotes: Array.isArray(b.excludedNotes) ? b.excludedNotes.filter((x: unknown) => typeof x === 'string') : [],
+          origin: b.origin === 'auto' ? 'auto' : 'user',
+          anchorDegree: typeof b.anchorDegree === 'string' ? b.anchorDegree : undefined,
+          anchorFret: typeof b.anchorFret === 'number' ? b.anchorFret : undefined,
+        })
+      }
+      if (valid.length === 0) {
+        alert('JSON 형식 오류: 유효한 박스가 없습니다.')
+        return
+      }
+      // 임포트 시 스케일/루트도 같이 설정
+      const targetRoot = typeof data.root === 'string' ? data.root : scaleRoot
+      const targetScaleId = typeof data.scaleId === 'string' && SCALES[data.scaleId] ? data.scaleId : scaleId
+      setScaleRoot(targetRoot)
+      setScaleId(targetScaleId)
+      const targetKey = blockMapKey(targetRoot, targetScaleId)
+      setCustomBlocksMap(prev => ({ ...prev, [targetKey]: valid }))
+      setBlockMode('block')
+      setSelectedBlockId(valid[0].id)
+      setEditingBlockId(null)
+    } catch (e) {
+      alert('JSON 파싱 실패: ' + (e instanceof Error ? e.message : String(e)))
+    }
+  }
+
+  // 활성 박스 (블록 모드일 때) ────────────────────────
+  const activeBlock = useMemo<ScaleBlock | null>(() => {
+    if (mode !== 'scale' || blockMode !== 'block') return null
+    return blocks.find(b => b.id === selectedBlockId) ?? null
+  }, [mode, blockMode, blocks, selectedBlockId])
+
+  // Fretboard 에 전달할 dim 정보
+  const dimRange = useMemo<{ startFret: number; endFret: number; excludedNotes: string[] } | null>(() => {
     if (mode !== 'scale') return null
     if (blockMode === 'all') return null
     if (blockMode === 'block') {
-      const b = blocks.find(b => b.id === selectedBlockId)
-      return b ? { startFret: b.startFret, endFret: b.endFret } : null
+      return activeBlock ? {
+        startFret: activeBlock.startFret,
+        endFret: activeBlock.endFret,
+        excludedNotes: activeBlock.excludedNotes,
+      } : null
     }
-    return { startFret: rangeStart, endFret: rangeEnd }
-  }, [mode, blockMode, blocks, selectedBlockId, rangeStart, rangeEnd])
+    return { startFret: rangeStart, endFret: rangeEnd, excludedNotes: [] }
+  }, [mode, blockMode, activeBlock, rangeStart, rangeEnd])
 
   // 헤더 요약
   const summary = useMemo(() => {
@@ -83,7 +238,6 @@ export function App() {
     return parsed ? `${parsed.root}${parsed.suffix} (${parsed.def.name})` : '— 입력 대기'
   }, [mode, scaleRoot, scaleId, chordInput])
 
-  // Tip card: 스케일 모드면 구성음, 코드 모드면 코드톤
   const tip = useMemo(() => {
     if (mode === 'scale') {
       const sc = SCALES[scaleId]
@@ -91,20 +245,14 @@ export function App() {
       const rootSemi = noteToSemitone(scaleRoot)
       if (rootSemi < 0) return null
       const notes = sc.intervals.map(i => semitoneToNote((rootSemi + i) % 12, preferFlats))
-      return {
-        eyebrow: '이론 팁',
-        text: `${scaleRoot} ${sc.name}: ${notes.join(', ')}`,
-      }
+      return { eyebrow: '이론 팁', text: `${scaleRoot} ${sc.name}: ${notes.join(', ')}` }
     }
     const parsed = parseChord(chordInput)
     if (!parsed) return null
     const rootSemi = noteToSemitone(parsed.root)
     if (rootSemi < 0) return null
     const notes = parsed.def.intervals.map(i => semitoneToNote((rootSemi + i) % 12, preferFlats))
-    return {
-      eyebrow: '이론 팁',
-      text: `${parsed.root}${parsed.suffix} (${parsed.def.name}): ${notes.join(', ')}`,
-    }
+    return { eyebrow: '이론 팁', text: `${parsed.root}${parsed.suffix} (${parsed.def.name}): ${notes.join(', ')}` }
   }, [mode, scaleRoot, scaleId, chordInput, preferFlats])
 
   const notesCount = positions.length
@@ -134,9 +282,11 @@ export function App() {
     window.scrollTo({ top: y, behavior: 'smooth' })
   }
 
+  // 사용자가 박스 맵을 수정했는지 (이 스케일+루트에 대해)
+  const hasCustomBlocks = !!customBlocksMap[currentMapKey]
+
   return (
     <>
-      {/* Top App Bar */}
       <header className="app-topbar">
         <div className="topbar-brand">
           <span className="material-symbols-outlined filled" aria-hidden="true">music_note</span>
@@ -151,7 +301,6 @@ export function App() {
 
       <div className="app-root">
         <main className="app-main">
-          {/* Summary chips */}
           <div className="summary-row">
             <span className="chip-summary">
               {mode === 'scale' ? '스케일' : '코드'} · <strong>{summary}</strong>
@@ -159,9 +308,14 @@ export function App() {
             <span className="chip-summary chip-summary-muted">
               {notesCount}개 음 표시
             </span>
+            {editingBlockId && (
+              <span className="chip-summary chip-summary-edit">
+                <span className="material-symbols-outlined" style={{ fontSize: 14 }}>edit</span>
+                편집 중
+              </span>
+            )}
           </div>
 
-          {/* Fretboard */}
           <section className="card card-fretboard" ref={fretboardRef}>
             <Fretboard
               tuning={tuning}
@@ -171,10 +325,10 @@ export function App() {
               highlightRoot={highlightRoot}
               showOpenNotes={showOpenNotes}
               dimRange={dimRange}
+              onToggleNote={editingBlockId ? toggleNoteInEditingBlock : undefined}
             />
           </section>
 
-          {/* Mode toggle */}
           <section ref={modeRef}>
             <div className="mode-toggle">
               <button
@@ -194,7 +348,6 @@ export function App() {
             </div>
           </section>
 
-          {/* Picker (bento) */}
           {mode === 'scale' ? (
             <section className="bento-grid">
               <ScalePicker
@@ -212,14 +365,21 @@ export function App() {
             </section>
           )}
 
-          {/* Scale block 선택 (스케일 모드 전용) */}
           {mode === 'scale' && (
             <section className="card">
-              <h2 className="card-title">스케일 박스</h2>
+              <div className="card-title-row">
+                <h2 className="card-title">스케일 박스</h2>
+                {hasCustomBlocks && (
+                  <button type="button" className="btn-secondary" onClick={resetBlocksToAuto}>
+                    자동 복구
+                  </button>
+                )}
+              </div>
               <ScaleBlockSelector
                 mode={blockMode}
                 blocks={blocks}
                 selectedBlockId={selectedBlockId}
+                editingBlockId={editingBlockId}
                 rangeStart={rangeStart}
                 rangeEnd={rangeEnd}
                 numFrets={numFrets}
@@ -227,11 +387,17 @@ export function App() {
                 onSelectBlock={setSelectedBlockId}
                 onRangeStartChange={setRangeStart}
                 onRangeEndChange={setRangeEnd}
+                onStartEdit={(id) => { setSelectedBlockId(id); setEditingBlockId(id) }}
+                onStopEdit={() => setEditingBlockId(null)}
+                onUpdateBlock={updateBlock}
+                onAddBlock={addBlock}
+                onDeleteBlock={deleteBlock}
+                onExportJSON={exportJSON}
+                onImportJSON={importJSON}
               />
             </section>
           )}
 
-          {/* Tuning */}
           <section className="card" ref={tuningRef}>
             <div className="card-title-row">
               <h2 className="card-title">Tuning</h2>
@@ -260,7 +426,6 @@ export function App() {
             </div>
           </section>
 
-          {/* Display options */}
           <section className="card" ref={optionsRef}>
             <h2 className="card-title">표시 옵션</h2>
             <DisplayOptions
@@ -277,7 +442,6 @@ export function App() {
             />
           </section>
 
-          {/* Tip card */}
           {tip && (
             <section className="tip-card" aria-live="polite">
               <div className="tip-icon">
@@ -292,7 +456,6 @@ export function App() {
         </main>
       </div>
 
-      {/* Bottom navigation */}
       <nav className="bottom-nav" aria-label="페이지 내비게이션">
         <button
           type="button"
