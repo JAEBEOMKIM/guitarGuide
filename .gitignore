@@ -1,0 +1,27 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+
+# Dependencies
+node_modules
+.pnp
+.pnp.js
+
+# Editor / OS
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# Build
+dist
+dist-ssr
+*.local
+
+# Vite / TS cache
+.vite
+*.tsbuildinfo
